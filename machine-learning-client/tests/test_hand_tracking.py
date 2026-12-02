@@ -1,4 +1,3 @@
-
 """Tests for MediaPipe hand detection."""
 
 from io import BytesIO
@@ -27,8 +26,7 @@ def test_no_hand_detected():
     image.save(buffer, format="JPEG")
 
     with patch(
-        "hand_tracking.mp.tasks.vision.HandLandmarker."
-        "create_from_options",
+        "hand_tracking.mp.tasks.vision.HandLandmarker." "create_from_options",
         return_value=manager,
     ):
         result = detect_hand(buffer.getvalue())
@@ -39,7 +37,5 @@ def test_no_hand_detected():
 def test_invalid_image():
     """Invalid image bytes should raise an error."""
 
-    with pytest.raises(
-        (UnidentifiedImageError, OSError, ValueError)
-    ):
+    with pytest.raises((UnidentifiedImageError, OSError, ValueError)):
         detect_hand(b"not a real image")
