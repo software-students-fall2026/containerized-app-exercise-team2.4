@@ -4,8 +4,20 @@ import os
 from datetime import datetime, timezone
 
 import requests
-from flask import Flask, current_app, render_template, request
+from flask import Flask, current_app, render_template, request, redirect, url_for, flash
 from pymongo import MongoClient
+from pymongo.errors import PyMongoError
+from flask_login import (
+    LoginManager,
+    UserMixin,
+    login_user,
+    logout_user,
+    login_required,
+    current_user,
+)
+from werkzeug.security import generate_password_hash, check_password_hash
+from bson.objectid import ObjectId
+from bson.errors import InvalidId
 from pymongo.errors import PyMongoError
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
@@ -15,6 +27,7 @@ def create_app(test_config=None):
     """Build the Flask application."""
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
+    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-me")
     app.config["MONGO_URI"] = os.environ.get(
         "MONGO_URI", "mongodb://localhost:27017/app"
     )
@@ -33,12 +46,72 @@ def create_app(test_config=None):
     except Exception as e:
         print(f"MONGODB CONNECTION FAILED: {e}")
 
+    # flask-login set up
+    login_manager = LoginManager()
+    login_manager.init_app(app)
+    login_manager.login_view = "login"
+
+    @login_manager.user_loader
+    def load_user(user_id):
+        """Retrieve user from db."""
+        try:
+            document = users_collection().find_one({"_id": ObjectId(user_id)})
+        except (InvalidId, PyMongoError):
+            return None
+        return User(document) if document else None
+
+    with app.app_context():
+        try:
+            users_collection().create_index("username", unique=True)
+        except PyMongoError:
+            pass
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        """Log in or create the account if the username is new & password is incorrect."""
+        if request.method == "POST":
+            username = request.form.get("username", "").strip()
+            password = request.form.get("password", "")
+            if not username or not password:
+                flash("Username and password are required.")
+                return render_template("login.html")
+
+            try:
+                document = users_collection().find_one({"username": username})
+                if document is None:
+                    # new username makes it create the account (combining login/create acc pages)
+                    result = users_collection().insert_one(
+                        {
+                            "username": username,
+                            "password_hash": generate_password_hash(password),
+                        }
+                    )
+                    document = {"_id": result.inserted_id, "username": username}
+                elif not check_password_hash(document["password_hash"], password):
+                    flash("Incorrect password.")
+                    return render_template("login.html")
+            except PyMongoError:
+                flash("Could not reach the database.")
+                return render_template("login.html")
+            login_user(User(document))
+            return redirect(url_for("index"))
+        return render_template("login.html")
+
+    @app.get("/logout")
+    @login_required
+    def logout():
+        """Log the user out."""
+        logout_user()
+        return redirect(url_for("login"))
+
     @app.get("/")
+    @login_required
     def index():
         """Show the upload page and the newest translation."""
         return render_index()
 
     @app.post("/translate")
+    @login_required
     def translate():
         """Store a letter for an uploaded handshape photo."""
         image = request.files.get("image")
@@ -67,6 +140,7 @@ def create_app(test_config=None):
         return render_index(latest=saved)
 
     @app.get("/history")
+    @login_required
     def history():
         """Show saved translations."""
         try:
@@ -118,14 +192,41 @@ def collection():
     return mongo["asltranslationapp"]["translations"]
 
 
+def current_user_id():
+    """Return the logged-in user's id, or None if nobody is logged in."""
+    return getattr(current_user, "id", None)
+
+
+# user class and user collection (for flask-login/accounts)
+def users_collection():
+    """Return the users collection."""
+    mongo = current_app.config["MONGO_CLIENT"]
+    return mongo["asltranslationapp"]["users"]
+
+
+class User(UserMixin):
+    """Wraps a Mongo user document for Flask-Login."""
+
+    def __init__(self, document):
+        self.id = str(document["_id"])
+        self.username = document["username"]
+
+
 def load_history():
-    """Return recent translations, newest first."""
-    cursor = collection().find().sort("created_at", -1).limit(50)
+    """Return recent translations, newest first, sorted by logged-in acc"""
+    cursor = (
+        collection()
+        .find({"user_id": current_user_id()})
+        .sort("created_at", -1)
+        .limit(50)
+    )
     return [serialize(document) for document in cursor]
 
 
 def save_translation(filename, result):
+    """Store a translation for the logged-in user."""
     document = {
+        "user_id": current_user_id(),
         "letter": result["letter"],
         "confidence": result["confidence"],
         "filename": filename,

@@ -29,12 +29,20 @@ class FakeResponse:
 class BrokenCollection:
     """Collection that always fails."""
 
-    def find(self):
+    def find(self, *_args, **_kwargs):
         """Fail on read."""
         raise PyMongoError("down")
 
     def insert_one(self, _document):
         """Fail on write."""
+        raise PyMongoError("down")
+
+    def find_one(self, *_args, **_kwargs):
+        """Fail on lookup."""
+        raise PyMongoError("down")
+
+    def create_index(self, *_args, **_kwargs):
+        """Fail on index creation."""
         raise PyMongoError("down")
 
 
@@ -57,7 +65,12 @@ class BrokenClient:
 @pytest.fixture
 def app():
     """App backed by an in-memory database."""
-    return create_app({"MONGO_CLIENT": mongomock.MongoClient()})
+    return create_app(
+        {
+            "LOGIN_DISABLED": True,
+            "MONGO_CLIENT": mongomock.MongoClient(),
+        }
+    )
 
 
 def test_index_is_empty(client):
@@ -176,7 +189,7 @@ def test_pages_when_database_is_down(monkeypatch):
         return {"letter": "A", "confidence": 0.5, "error": None}
 
     monkeypatch.setattr("app.classify_image", fake_classify)
-    application = create_app({"MONGO_CLIENT": BrokenClient()})
+    application = create_app({"LOGIN_DISABLED": True, "MONGO_CLIENT": BrokenClient()})
     test_client = application.test_client()
     index = test_client.get("/")
     assert index.status_code == 200
@@ -196,6 +209,7 @@ def test_upload_size_limit():
     """Files over the configured limit are rejected."""
     application = create_app(
         {
+            "LOGIN_DISABLED": True,
             "MONGO_CLIENT": mongomock.MongoClient(),
             "MAX_CONTENT_LENGTH": 8,
         }
@@ -209,3 +223,76 @@ def test_upload_size_limit():
     )
     assert response.status_code == 413
     assert b"5 MB" in response.data
+
+
+def make_real_client(mongo_client=None):
+    """Build an app with login enabled and an in-memory database."""
+    application = create_app(
+        {
+            "TESTING": True,
+            "MONGO_CLIENT": mongo_client or mongomock.MongoClient(),
+        }
+    )
+    return application.test_client()
+
+
+def test_login_page_loads():
+    """The login page is public."""
+    test_client = make_real_client()
+    assert test_client.get("/login").status_code == 200
+
+
+def test_login_creates_account_then_logs_in():
+    """A new username creates an account; the same password logs in again."""
+    test_client = make_real_client()
+    creds = {"username": "sam", "password": "pw12345"}
+
+    response = test_client.post("/login", data=creds)
+    assert response.status_code == 302
+    assert test_client.get("/").status_code == 200
+
+    test_client.get("/logout")
+    response = test_client.post("/login", data=creds)
+    assert response.status_code == 302
+
+
+def test_login_rejects_wrong_password():
+    """An existing username with the wrong password is refused."""
+    test_client = make_real_client()
+    test_client.post("/login", data={"username": "sam", "password": "pw12345"})
+    test_client.get("/logout")
+
+    response = test_client.post("/login", data={"username": "sam", "password": "nope"})
+    assert response.status_code == 200
+    assert b"Incorrect password" in response.data
+
+
+def test_login_requires_both_fields():
+    """Blank fields show an error instead of creating an account."""
+    test_client = make_real_client()
+    response = test_client.post("/login", data={"username": "", "password": ""})
+    assert response.status_code == 200
+    assert b"required" in response.data
+
+
+def test_history_is_per_user(monkeypatch):
+    """Each account only sees its own translations."""
+
+    def fake_classify(_image_bytes, _filename):
+        return {"letter": "A", "confidence": 0.5, "error": None}
+
+    monkeypatch.setattr("app.classify_image", fake_classify)
+    mongo = mongomock.MongoClient()
+
+    sam = make_real_client(mongo)
+    sam.post("/login", data={"username": "sam", "password": "pw12345"})
+    sam.post(
+        "/translate",
+        data={"image": (io.BytesIO(b"jpeg-bytes"), "sams.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert b"sams.jpg" in sam.get("/history").data
+
+    alex = make_real_client(mongo)
+    alex.post("/login", data={"username": "alex", "password": "pw12345"})
+    assert b"sams.jpg" not in alex.get("/history").data
