@@ -1,21 +1,20 @@
+"""Predict ASL signs using a pretrained ONNX model."""
+
+import json
 from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
 
-
-# Location of the downloaded ASL model
-MODEL_PATH = (
-    Path(__file__).resolve().parent
-    / "models"
-    / "mlp_asl.onnx"
-)
-
-# All classes supported by the pretrained model
-LABELS = list("0123456789") + list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+MODEL_DIR = Path(__file__).resolve().parent / "models"
+MODEL_PATH = MODEL_DIR / "mlp_asl.onnx"
+LABELS_PATH = MODEL_DIR / "mlp_classes.json"
 
 
-# Load the model from the local directory
+with LABELS_PATH.open(encoding="utf-8") as file:
+    LABELS = json.load(file)
+
+
 session = ort.InferenceSession(
     str(MODEL_PATH),
     providers=["CPUExecutionProvider"],
@@ -28,42 +27,43 @@ def predict(landmarks):
     if len(landmarks) != 21:
         raise ValueError("Expected 21 hand landmarks")
 
-    # Convert the 21 landmarks into numerical coordinates
-    pts = np.array(
+    points = np.array(
         [[p.x, p.y, p.z] for p in landmarks],
         dtype=np.float32,
     )
 
-    # Center all landmarks around the wrist
-    pts = pts - pts[0]
+    # Center on the wrist.
+    points = points - points[0]
 
-    # Normalize using the distance from wrist to landmark 9
-    scale = np.linalg.norm(pts[9])
+    # Normalize by the wrist-to-middle-finger-base distance.
+    scale = np.linalg.norm(points[9])
 
     if scale < 1e-8:
         raise ValueError("Invalid hand landmark scale")
 
-    pts = pts / scale
+    points = points / scale
+    features = points.reshape(1, 63).astype(np.float32)
 
-    # Convert 21 sets of coordinates into 63 input values
-    features = pts.reshape(1, 63).astype(np.float32)
-
-    # Run the pretrained ONNX model
+    # Run the ONNX model.
     input_name = session.get_inputs()[0].name
 
     logits = session.run(
         None,
         {input_name: features},
-    )[0][0]
+    )[
+        0
+    ][0]
 
-    # Convert raw scores into softmax probabilities
-    probs = np.exp(logits - np.max(logits))
-    probs = probs / np.sum(probs)
+    # Convert raw model scores into softmax scores.
+    probabilities = np.exp(logits - np.max(logits))
+    probabilities = probabilities / np.sum(probabilities)
 
-    # Identify the class with the highest probability
-    best = int(np.argmax(probs))
+    best = int(np.argmax(probabilities))
 
     return {
         "label": LABELS[best],
-        "confidence": round(float(probs[best]), 4),
+        "confidence": round(
+            float(probabilities[best]),
+            4,
+        ),
     }

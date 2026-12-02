@@ -16,8 +16,7 @@ def test_no_hand_detected():
     manager.__enter__.return_value = fake_detector
 
     with patch(
-        "hand_tracking.mp.tasks.vision.HandLandmarker."
-        "create_from_options",
+        "hand_tracking.mp.tasks.vision.HandLandmarker." "create_from_options",
         return_value=manager,
     ):
         from io import BytesIO
@@ -39,7 +38,5 @@ def test_invalid_image():
     import pytest
     from PIL import UnidentifiedImageError
 
-    with pytest.raises(
-        (UnidentifiedImageError, OSError, ValueError)
-    ):
+    with pytest.raises((UnidentifiedImageError, OSError, ValueError)):
         detect_hand(b"not a real image")
