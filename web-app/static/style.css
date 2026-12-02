@@ -90,6 +90,12 @@
     font: inherit;
   }
   
+  .camera-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  
   button {
     justify-self: start;
     background: var(--accent);
@@ -116,10 +122,12 @@
     padding: 0.75rem 1rem;
   }
   
+  #camera,
   #preview {
     width: min(100%, 16rem);
     border: 1px solid var(--line);
     border-radius: 8px;
+    background: #1c1915;
   }
   
   table {

@@ -3,13 +3,20 @@
 {% block content %}
   <section class="panel">
     <h1>Picture to letter</h1>
-    <p class="lede">Upload a photo of one ASL alphabet handshape.</p>
+    <p class="lede">Upload a photo of one ASL alphabet handshape, or capture one from your camera.</p>
     {% if error %}
       <p class="banner" role="alert">{{ error }}</p>
     {% endif %}
     <form action="{{ url_for('translate') }}" method="post" enctype="multipart/form-data">
       <label for="image">Handshape photo</label>
-      <input id="image" name="image" type="file" accept="image/*" capture="environment" required>
+      <input id="image" name="image" type="file" accept="image/*" required>
+      <div class="camera-actions">
+        <button type="button" id="start-camera">Start camera</button>
+        <button type="button" id="capture" hidden>Capture</button>
+        <button type="button" id="stop-camera" hidden>Stop camera</button>
+      </div>
+      <p id="camera-message" class="banner" hidden></p>
+      <video id="camera" autoplay playsinline hidden></video>
       <img id="preview" alt="" hidden>
       <button type="submit">Translate</button>
     </form>
