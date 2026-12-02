@@ -192,6 +192,11 @@ def collection():
     return mongo["asltranslationapp"]["translations"]
 
 
+def current_user_id():
+    """Return the logged-in user's id, or None if nobody is logged in."""
+    return getattr(current_user, "id", None)
+
+
 # user class and user collection (for flask-login/accounts)
 def users_collection():
     """Return the users collection."""
@@ -210,14 +215,18 @@ class User(UserMixin):
 def load_history():
     """Return recent translations, newest first, sorted by logged-in acc"""
     cursor = (
-        collection().find({"user_id": current_user.id}).sort("created_at", -1).limit(50)
+        collection()
+        .find({"user_id": current_user_id()})
+        .sort("created_at", -1)
+        .limit(50)
     )
     return [serialize(document) for document in cursor]
 
 
 def save_translation(filename, result):
+    """Store a translation for the logged-in user."""
     document = {
-        "user_id": current_user.id,
+        "user_id": current_user_id(),
         "letter": result["letter"],
         "confidence": result["confidence"],
         "filename": filename,
