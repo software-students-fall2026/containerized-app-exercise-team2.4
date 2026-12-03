@@ -55,8 +55,20 @@ class BrokenDatabase:
         return BrokenCollection()
 
 
+class BrokenAdmin:
+    """Admin database that fails the startup ping."""
+
+    def command(self, *_args, **_kwargs):
+        """Fail the ping."""
+        raise PyMongoError("down")
+
+
 class BrokenClient:
     """Mongo client that cannot serve requests."""
+
+    def __init__(self):
+        """Store the failing admin handle."""
+        self.admin = BrokenAdmin()
 
     def __getitem__(self, _name):
         """Return the broken database."""
