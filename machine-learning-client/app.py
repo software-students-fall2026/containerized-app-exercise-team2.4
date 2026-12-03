@@ -33,7 +33,6 @@ def predict_sign():
     if not image_bytes:
         return jsonify({"error": "Empty image file"}), 400
 
-    
     try:
         landmarks = detect_hand(image_bytes)
     except (
@@ -45,7 +44,6 @@ def predict_sign():
     ):
         app.logger.exception("Failed to decode uploaded image")
         return jsonify({"error": "Invalid or corrupted image"}), 400
-
 
     if landmarks is None:
         return jsonify(

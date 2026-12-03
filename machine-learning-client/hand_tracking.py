@@ -1,10 +1,6 @@
-
 """Find hand landmarks in an image using MediaPipe."""
 
 import io
-from pathlib import Path
-
-import mediapipe as mp
 import numpy as np
 from PIL import Image
 
@@ -20,9 +16,7 @@ def detect_hand(image_bytes):
         rgb_image = image.convert("RGB")
 
         # Create a contiguous uint8 NumPy array
-        image_array = np.ascontiguousarray(
-            np.array(rgb_image, dtype=np.uint8)
-        )
+        image_array = np.ascontiguousarray(np.array(rgb_image, dtype=np.uint8))
 
     # Convert to MediaPipe image
     mp_image = mp.Image(
@@ -44,6 +38,3 @@ def detect_hand(image_bytes):
         result = landmarker.detect(mp_image)
 
     if not result.hand_landmarks:
-        return None
-
-    return result.hand_landmarks[0]
