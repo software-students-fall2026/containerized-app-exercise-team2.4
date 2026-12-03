@@ -1,7 +1,7 @@
 FROM python:3.11-slim
 
 # libraries mediapipe needs on the slim image
-RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libegl1 libgles2 libglib2.0-0 libsm6 libxext6 libx11-6 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

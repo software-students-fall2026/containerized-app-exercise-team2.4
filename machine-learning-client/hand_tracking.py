@@ -16,7 +16,7 @@ def detect_hand(image_bytes):
     image = Image.open(io.BytesIO(image_bytes))
     image = image.convert("RGB")
 
-    image_array = np.asarray(image)
+    image_array = np.ascontiguousarray(np.array(image, dtype=np.uint8))
     mp_image = mp.Image(
         image_format=mp.ImageFormat.SRGB,
         data=image_array,
