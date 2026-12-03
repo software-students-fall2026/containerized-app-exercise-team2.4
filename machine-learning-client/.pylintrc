@@ -1,0 +1,5 @@
+[MAIN]
+init-hook='import sys; sys.path.insert(0, ".")'
+
+[TYPECHECK]
+ignored-modules=flask,numpy,onnxruntime,huggingface_hub,mediapipe,PIL
