@@ -7,16 +7,21 @@ import mediapipe as mp
 import numpy as np
 from PIL import Image
 
+
 MODEL_PATH = Path(__file__).resolve().parent / "models" / "hand_landmarker.task"
 
 
 def detect_hand(image_bytes):
     """Return 21 hand landmarks, or None."""
 
-    image = Image.open(io.BytesIO(image_bytes))
-    image = image.convert("RGB")
+    # Open uploaded image and convert to RGB
+    with Image.open(io.BytesIO(image_bytes)) as image:
+        rgb_image = image.convert("RGB")
 
-    image_array = np.asarray(image)
+        # Create a contiguous uint8 NumPy array
+        image_array = np.ascontiguousarray(np.array(rgb_image, dtype=np.uint8))
+
+    # Convert to MediaPipe image
     mp_image = mp.Image(
         image_format=mp.ImageFormat.SRGB,
         data=image_array,

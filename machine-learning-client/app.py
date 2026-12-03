@@ -42,6 +42,7 @@ def predict_sign():
         SyntaxError,
         Image.DecompressionBombError,
     ):
+        app.logger.exception("Failed to decode uploaded image")
         return jsonify({"error": "Invalid or corrupted image"}), 400
 
     if landmarks is None:
