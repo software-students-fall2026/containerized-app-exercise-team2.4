@@ -26,7 +26,7 @@ def test_no_hand_detected():
     image.save(buffer, format="JPEG")
 
     with patch(
-        "hand_tracking.mp.tasks.vision.HandLandmarker." "create_from_options",
+        "hand_tracking.mp.tasks.vision.HandLandmarker.create_from_options",
         return_value=manager,
     ):
         result = detect_hand(buffer.getvalue())
