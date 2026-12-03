@@ -1,26 +1,50 @@
 """Flask web app for ASL alphabet picture-to-text."""
 
+import io
+import math
 import os
 from datetime import datetime, timezone
 
 import requests
-from flask import Flask, current_app, render_template, request, redirect, url_for, flash
-from pymongo import MongoClient
-from pymongo.errors import PyMongoError
+from bson.errors import InvalidId
+from bson.objectid import ObjectId
+from flask import Flask, current_app, flash, redirect, render_template, request, url_for
 from flask_login import (
     LoginManager,
     UserMixin,
+    current_user,
+    login_required,
     login_user,
     logout_user,
-    login_required,
-    current_user,
 )
-from werkzeug.security import generate_password_hash, check_password_hash
-from bson.objectid import ObjectId
-from bson.errors import InvalidId
+from PIL import Image, UnidentifiedImageError
+from pymongo import MongoClient
 from pymongo.errors import PyMongoError
+from werkzeug.security import check_password_hash, generate_password_hash
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+
+
+def validate_image(image_bytes):
+    """Check whether the uploaded file is a valid image."""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            if image.format not in {"JPEG", "PNG", "WEBP", "GIF"}:
+                return False
+            if image.width * image.height > 20_000_000:
+                return False
+            image.verify()
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            image.load()
+        return True
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        SyntaxError,
+        Image.DecompressionBombError,
+    ):
+        return False
 
 
 def create_app(test_config=None):
@@ -39,14 +63,12 @@ def create_app(test_config=None):
             serverSelectionTimeoutMS=2000,
         )
 
-    # confirm connection
     try:
         app.config["MONGO_CLIENT"].admin.command("ping")
         print("CONNECTED TO MONGODB SUCCESSFULLY!")
-    except Exception as e:
-        print(f"MONGODB CONNECTION FAILED: {e}")
+    except PyMongoError as error:
+        print(f"MONGODB CONNECTION FAILED: {error}")
 
-    # flask-login set up
     login_manager = LoginManager()
     login_manager.init_app(app)
     login_manager.login_view = "login"
@@ -68,18 +90,16 @@ def create_app(test_config=None):
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
-        """Log in or create the account if the username is new & password is incorrect."""
+        """Log in or create the account if the username is new."""
         if request.method == "POST":
             username = request.form.get("username", "").strip()
             password = request.form.get("password", "")
             if not username or not password:
                 flash("Username and password are required.")
                 return render_template("login.html")
-
             try:
                 document = users_collection().find_one({"username": username})
                 if document is None:
-                    # new username makes it create the account (combining login/create acc pages)
                     result = users_collection().insert_one(
                         {
                             "username": username,
@@ -113,7 +133,7 @@ def create_app(test_config=None):
     @app.post("/translate")
     @login_required
     def translate():
-        """Store a letter for an uploaded handshape photo."""
+        """Validate and translate an uploaded handshape photo."""
         image = request.files.get("image")
         if image is None or not image.filename:
             return render_index(error="Choose an image first.", status=400)
@@ -129,8 +149,19 @@ def create_app(test_config=None):
         image_bytes = image.read()
         if not image_bytes:
             return render_index(error="That file is empty.", status=400)
+        if not validate_image(image_bytes):
+            return render_index(
+                error="Invalid or corrupted image.",
+                status=400,
+            )
 
         result = classify_image(image_bytes, filename)
+        if result.get("error"):
+            return render_index(
+                error=result["error"],
+                status=result.get("status", 422),
+            )
+
         saved = save_translation(filename, result)
         if saved is None:
             return render_index(
@@ -197,7 +228,6 @@ def current_user_id():
     return getattr(current_user, "id", None)
 
 
-# user class and user collection (for flask-login/accounts)
 def users_collection():
     """Return the users collection."""
     mongo = current_app.config["MONGO_CLIENT"]
@@ -205,7 +235,7 @@ def users_collection():
 
 
 class User(UserMixin):
-    """Wraps a Mongo user document for Flask-Login."""
+    """Wrap a Mongo user document for Flask-Login."""
 
     def __init__(self, document):
         self.id = str(document["_id"])
@@ -213,7 +243,7 @@ class User(UserMixin):
 
 
 def load_history():
-    """Return recent translations, newest first, sorted by logged-in acc"""
+    """Return recent translations for the logged-in account."""
     cursor = (
         collection()
         .find({"user_id": current_user_id()})
@@ -233,12 +263,10 @@ def save_translation(filename, result):
         "created_at": datetime.now(timezone.utc),
         "error": result.get("error"),
     }
-
     try:
         collection().insert_one(document)
     except PyMongoError:
         return None
-
     return serialize(document)
 
 
@@ -262,17 +290,16 @@ def format_confidence(value):
     """Format a 0 to 1 score as a percent."""
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "n/a"
-    if number <= 0:
+    if not math.isfinite(number) or not 0 <= number <= 1:
         return "n/a"
     return f"{round(number * 100)}%"
 
 
 def classify_image(image_bytes, filename):
-    """Ask the ML client for a letter. Never raises."""
-    # accesing app.py (MLC)
-    url = os.environ.get("ML_CLIENT_URL", "http://ml-client:8000/predict")
+    """Request and validate a prediction from the ML client."""
+    url = os.environ.get("ML_CLIENT_URL", "http://ml-client:5000/predict")
     try:
         response = requests.post(
             url,
@@ -281,27 +308,64 @@ def classify_image(image_bytes, filename):
         )
         response.raise_for_status()
         payload = response.json()
-        letter = str(payload.get("letter") or payload.get("label") or "?")[:1].upper()
-        if not letter.isalpha():
-            letter = "?"
-        confidence = float(payload.get("confidence", 0))
-    except (requests.RequestException, ValueError, TypeError, AttributeError):
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid response")
+
+        messages = {
+            "no_hand": "No hand detected.",
+            "low_confidence": "Not sure. Try a clearer photo.",
+            "unsupported_sign": "No valid ASL letter recognized.",
+        }
+        reason = payload.get("reason")
+        if reason is not None:
+            if reason not in messages:
+                raise ValueError("Unknown recognition error")
+            return {
+                "letter": "?",
+                "confidence": 0.0,
+                "error": messages[reason],
+                "status": 422,
+            }
+
+        raw_letter = payload.get("letter") or payload.get("label")
+        if not isinstance(raw_letter, str):
+            raise ValueError("Missing letter")
+        letter = raw_letter.strip().upper()
+        if len(letter) != 1 or letter not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            return {
+                "letter": "?",
+                "confidence": 0.0,
+                "error": "No valid ASL letter recognized.",
+                "status": 422,
+            }
+
+        raw_confidence = payload.get("confidence")
+        if isinstance(raw_confidence, bool):
+            raise ValueError("Invalid confidence")
+        confidence = float(raw_confidence)
+        if not math.isfinite(confidence) or not 0 <= confidence <= 1:
+            raise ValueError("Invalid confidence")
+        return {"letter": letter, "confidence": confidence, "error": None}
+    except requests.Timeout:
+        return {
+            "letter": "?",
+            "confidence": 0.0,
+            "error": "Recognition timed out. Please try again.",
+            "status": 504,
+        }
+    except (
+        requests.RequestException,
+        ValueError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+    ):
         return {
             "letter": "?",
             "confidence": 0.0,
             "error": "Recognizer is not available yet.",
+            "status": 502,
         }
-
-    # turn MLC services reason into message the page can show
-    messages = {
-        "no_hand": "No hand detected.",
-        "low_confidence": "Not sure. Try a clearer photo.",
-    }
-    return {
-        "letter": letter,
-        "confidence": confidence,
-        "error": messages.get(payload.get("reason")),
-    }
 
 
 if __name__ == "__main__":

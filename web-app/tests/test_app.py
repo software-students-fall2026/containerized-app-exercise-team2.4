@@ -5,6 +5,7 @@ import io
 import mongomock
 import pytest
 import requests
+from PIL import Image
 from pymongo.errors import PyMongoError
 
 from app import classify_image, create_app  # pylint: disable=import-error
@@ -54,12 +55,32 @@ class BrokenDatabase:
         return BrokenCollection()
 
 
+class BrokenAdmin:
+    """Admin database that fails the startup ping."""
+
+    def command(self, *_args, **_kwargs):
+        """Fail the ping."""
+        raise PyMongoError("down")
+
+
 class BrokenClient:
     """Mongo client that cannot serve requests."""
+
+    def __init__(self):
+        """Store the failing admin handle."""
+        self.admin = BrokenAdmin()
 
     def __getitem__(self, _name):
         """Return the broken database."""
         return BrokenDatabase()
+
+
+def make_test_image():
+    """Create a valid JPEG image for upload tests."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (10, 10), color="white").save(buffer, format="JPEG")
+    buffer.seek(0)
+    return buffer
 
 
 @pytest.fixture
@@ -120,7 +141,7 @@ def test_translate_saves_a_letter(client, monkeypatch):
         return {"letter": "A", "confidence": 0.5, "error": None}
 
     monkeypatch.setattr("app.classify_image", fake_classify)
-    payload = {"image": (io.BytesIO(b"jpeg-bytes"), "folder/sign.JPG")}
+    payload = {"image": (make_test_image(), "folder/sign.JPG")}
     response = client.post(
         "/translate",
         data=payload,
@@ -195,7 +216,7 @@ def test_pages_when_database_is_down(monkeypatch):
     assert index.status_code == 200
     history = test_client.get("/history")
     assert history.status_code == 500
-    payload = {"image": (io.BytesIO(b"jpeg-bytes"), "sign.jpg")}
+    payload = {"image": (make_test_image(), "sign.jpg")}
     saved = test_client.post(
         "/translate",
         data=payload,
@@ -225,6 +246,94 @@ def test_upload_size_limit():
     assert b"5 MB" in response.data
 
 
+def test_translate_rejects_corrupted_image(client):
+    """Reject non-image data disguised as a JPEG."""
+    response = client.post(
+        "/translate",
+        data={"image": (io.BytesIO(b"fake image"), "sign.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 400
+    assert b"Invalid or corrupted image" in response.data
+
+
+def test_failed_translation_not_saved(client, monkeypatch):
+    """Failed recognition should not appear in history."""
+
+    def fake_classify(_image_bytes, _filename):
+        return {
+            "letter": "?",
+            "confidence": 0.0,
+            "error": "No hand detected.",
+            "status": 422,
+        }
+
+    monkeypatch.setattr("app.classify_image", fake_classify)
+    response = client.post(
+        "/translate",
+        data={"image": (make_test_image(), "sign.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 422
+    assert b"No hand detected." in response.data
+    history = client.get("/history")
+    assert b"No translations yet" in history.data
+
+
+@pytest.mark.parametrize(
+    "confidence",
+    [-0.5, 1.5, float("nan"), float("inf"), True],
+)
+def test_invalid_confidence(monkeypatch, confidence):
+    """Reject invalid confidence scores."""
+
+    def fake_post(*_args, **_kwargs):
+        return FakeResponse({"letter": "A", "confidence": confidence})
+
+    monkeypatch.setattr("app.requests.post", fake_post)
+    result = classify_image(b"img", "sign.jpg")
+    assert result["error"] is not None
+    assert result["letter"] == "?"
+
+
+@pytest.mark.parametrize("letter", ["ABC", "7", "!", "é"])
+def test_invalid_letter(monkeypatch, letter):
+    """Reject predictions outside the English alphabet."""
+
+    def fake_post(*_args, **_kwargs):
+        return FakeResponse({"letter": letter, "confidence": 0.9})
+
+    monkeypatch.setattr("app.requests.post", fake_post)
+    result = classify_image(b"img", "sign.jpg")
+    assert result["letter"] == "?"
+    assert result["error"] is not None
+
+
+def test_recognition_timeout(monkeypatch):
+    """Handle ML request timeouts."""
+
+    def fake_post(*_args, **_kwargs):
+        raise requests.Timeout()
+
+    monkeypatch.setattr("app.requests.post", fake_post)
+    result = classify_image(b"img", "sign.jpg")
+    assert result["status"] == 504
+    assert result["error"] is not None
+
+
+@pytest.mark.parametrize("reason", ["no_hand", "low_confidence"])
+def test_recognition_failure_reason(monkeypatch, reason):
+    """Handle expected ML recognition failures."""
+
+    def fake_post(*_args, **_kwargs):
+        return FakeResponse({"label": None, "confidence": 0.2, "reason": reason})
+
+    monkeypatch.setattr("app.requests.post", fake_post)
+    result = classify_image(b"img", "sign.jpg")
+    assert result["status"] == 422
+    assert result["error"] is not None
+
+
 def make_real_client(mongo_client=None):
     """Build an app with login enabled and an in-memory database."""
     application = create_app(
@@ -246,11 +355,9 @@ def test_login_creates_account_then_logs_in():
     """A new username creates an account; the same password logs in again."""
     test_client = make_real_client()
     creds = {"username": "sam", "password": "pw12345"}
-
     response = test_client.post("/login", data=creds)
     assert response.status_code == 302
     assert test_client.get("/").status_code == 200
-
     test_client.get("/logout")
     response = test_client.post("/login", data=creds)
     assert response.status_code == 302
@@ -261,7 +368,6 @@ def test_login_rejects_wrong_password():
     test_client = make_real_client()
     test_client.post("/login", data={"username": "sam", "password": "pw12345"})
     test_client.get("/logout")
-
     response = test_client.post("/login", data={"username": "sam", "password": "nope"})
     assert response.status_code == 200
     assert b"Incorrect password" in response.data
@@ -283,16 +389,14 @@ def test_history_is_per_user(monkeypatch):
 
     monkeypatch.setattr("app.classify_image", fake_classify)
     mongo = mongomock.MongoClient()
-
     sam = make_real_client(mongo)
     sam.post("/login", data={"username": "sam", "password": "pw12345"})
     sam.post(
         "/translate",
-        data={"image": (io.BytesIO(b"jpeg-bytes"), "sams.jpg")},
+        data={"image": (make_test_image(), "sams.jpg")},
         content_type="multipart/form-data",
     )
     assert b"sams.jpg" in sam.get("/history").data
-
     alex = make_real_client(mongo)
     alex.post("/login", data={"username": "alex", "password": "pw12345"})
     assert b"sams.jpg" not in alex.get("/history").data

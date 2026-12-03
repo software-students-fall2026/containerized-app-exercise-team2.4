@@ -1,7 +1,7 @@
 """Flask API for ASL letter recognition."""
 
 from flask import Flask, jsonify, request
-from PIL import UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 
 from classifier import predict
 from hand_tracking import detect_hand
@@ -23,7 +23,6 @@ def health():
 @app.post("/predict")
 def predict_sign():
     """Recognize an ASL letter from an uploaded image."""
-
     image = request.files.get("image")
 
     if image is None:
@@ -36,8 +35,14 @@ def predict_sign():
 
     try:
         landmarks = detect_hand(image_bytes)
-    except (ValueError, OSError, UnidentifiedImageError):
-        return jsonify({"error": "Invalid image file"}), 400
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        SyntaxError,
+        Image.DecompressionBombError,
+    ):
+        return jsonify({"error": "Invalid or corrupted image"}), 400
 
     if landmarks is None:
         return jsonify(
@@ -62,7 +67,6 @@ def predict_sign():
     label = result["label"]
     confidence = float(result["confidence"])
 
-    # Reject numbers and unsupported classifications.
     if label not in ALPHABET:
         return jsonify(
             {
@@ -81,12 +85,13 @@ def predict_sign():
             }
         )
 
-    return jsonify(
-        {
-            "label": label,
-            "confidence": confidence,
-        }
-    )
+    return jsonify({"label": label, "confidence": confidence})
+
+
+@app.errorhandler(413)
+def too_large(_error):
+    """Reject oversized uploads."""
+    return jsonify({"error": "Image must be 5 MB or smaller"}), 413
 
 
 if __name__ == "__main__":
